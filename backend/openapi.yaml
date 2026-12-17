@@ -1,0 +1,1636 @@
+openapi: 3.0.3
+info:
+  title: Movie Reservation System API
+  version: 1.0.0
+  description: |
+    REST API for a small cinema: browse movies and showtimes, pick seats,
+    reserve, cancel, and manage everything as an admin.
+
+    Conventions:
+    - JSON request and response bodies.
+    - Collections are wrapped as `{ "data": [...] }`; single items as `{ "data": { ... } }`.
+    - Dates are calendar dates `YYYY-MM-DD`; times are 24-hour `HH:MM` in cinema local time.
+    - Money is a decimal number in USD.
+    - Errors look like `{ "error": "CODE", "message": "Human text", ...extra }`.
+    - Protected routes use `Authorization: Bearer <token>`.
+servers:
+  - url: http://localhost:4000
+    description: Local development
+tags:
+  - name: Health
+  - name: Auth
+  - name: Catalogue
+  - name: Seats
+  - name: Reservations
+  - name: Admin
+  - name: Admin - Users
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Resource id (UUID). A malformed id returns 404.
+  responses:
+    Unauthorized:
+      description: Missing, invalid or expired token.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: UNAUTHORIZED
+            message: You need to sign in to continue.
+    Forbidden:
+      description: Signed in, but not allowed to do this.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: FORBIDDEN
+            message: Admin access is required.
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: NOT_FOUND
+            message: That movie was not found.
+    Validation:
+      description: The input is not valid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationError'
+          example:
+            error: VALIDATION
+            message: Check the highlighted fields.
+            fields:
+              password: Password must be at least 8 characters.
+    RateLimited:
+      description: Too many requests.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: RATE_LIMITED
+            message: Too many login attempts. Wait a few minutes and try again.
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          example: NOT_FOUND
+        message:
+          type: string
+          example: That movie was not found.
+    ValidationError:
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          properties:
+            fields:
+              type: object
+              additionalProperties:
+                type: string
+              example:
+                email: Enter a valid email address.
+    User:
+      type: object
+      required: [id, name, email, role, banned, removed, isMainAdmin, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Ada Lovelace
+        email:
+          type: string
+          format: email
+          example: ada@example.com
+        role:
+          type: string
+          enum: [USER, ADMIN]
+        banned:
+          type: boolean
+        removed:
+          type: boolean
+        isMainAdmin:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    AdminUser:
+      allOf:
+        - $ref: '#/components/schemas/User'
+        - type: object
+          required: [reservationCount]
+          properties:
+            reservationCount:
+              type: integer
+              example: 2
+    AuthResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        user:
+          $ref: '#/components/schemas/User'
+    Movie:
+      type: object
+      required:
+        - id
+        - title
+        - description
+        - genre
+        - posterUrl
+        - durationMinutes
+        - rating
+        - releaseYear
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          example: 'Dune: Part Two'
+        description:
+          type: string
+        genre:
+          type: string
+          example: Sci-Fi
+        posterUrl:
+          type: string
+          nullable: true
+          example: https://example.com/posters/dune-2.jpg
+        durationMinutes:
+          type: integer
+          example: 166
+        rating:
+          type: number
+          example: 8.6
+        releaseYear:
+          type: integer
+          example: 2024
+    MovieInput:
+      type: object
+      required: [title, description, genre, durationMinutes, rating, releaseYear]
+      properties:
+        title:
+          type: string
+          maxLength: 120
+          example: Arrival
+        description:
+          type: string
+          example: A linguist talks to visitors whose language bends time.
+        genre:
+          type: string
+          example: Sci-Fi
+        posterUrl:
+          type: string
+          nullable: true
+          example: https://example.com/posters/arrival.jpg
+        durationMinutes:
+          type: integer
+          minimum: 30
+          maximum: 400
+          example: 116
+        rating:
+          type: number
+          minimum: 0
+          maximum: 10
+          example: 7.9
+        releaseYear:
+          type: integer
+          example: 2016
+    Showtime:
+      type: object
+      required:
+        - id
+        - movieId
+        - date
+        - startTime
+        - endTime
+        - hallId
+        - hallName
+        - price
+        - seatsTotal
+        - seatsAvailable
+      properties:
+        id:
+          type: string
+          format: uuid
+        movieId:
+          type: string
+          format: uuid
+        date:
+          type: string
+          example: '2026-12-04'
+        startTime:
+          type: string
+          example: '15:30'
+        endTime:
+          type: string
+          example: '18:31'
+        hallId:
+          type: string
+          format: uuid
+        hallName:
+          type: string
+          example: Hall 1 · IMAX
+        price:
+          type: number
+          example: 14.5
+        seatsTotal:
+          type: integer
+          example: 40
+        seatsAvailable:
+          type: integer
+          example: 21
+    ShowtimeDetail:
+      allOf:
+        - $ref: '#/components/schemas/Showtime'
+        - type: object
+          required: [movieTitle, posterUrl, posterColors, durationMinutes]
+          properties:
+            movieTitle:
+              type: string
+              example: 'Dune: Part Two'
+            posterUrl:
+              type: string
+              nullable: true
+            posterColors:
+              type: array
+              items:
+                type: string
+              example: []
+            durationMinutes:
+              type: integer
+              example: 166
+    MovieWithShowtimes:
+      allOf:
+        - $ref: '#/components/schemas/Movie'
+        - type: object
+          required: [showtimes]
+          properties:
+            showtimes:
+              type: array
+              items:
+                $ref: '#/components/schemas/Showtime'
+    ShowtimeInput:
+      type: object
+      required: [movieId, hallId, date, startTime]
+      properties:
+        movieId:
+          type: string
+          format: uuid
+        hallId:
+          type: string
+          format: uuid
+        date:
+          type: string
+          example: '2026-12-06'
+        startTime:
+          type: string
+          example: '18:00'
+        price:
+          type: number
+          nullable: true
+          description: Optional. Defaults to the hall price when omitted.
+          example: 15
+        seatsTotal:
+          type: integer
+          nullable: true
+          description: Optional. Must match the hall capacity when sent.
+          example: 40
+    AdminMovie:
+      allOf:
+        - $ref: '#/components/schemas/Movie'
+        - type: object
+          properties:
+            showtimeCount:
+              type: integer
+              example: 3
+            futureShowtimeCount:
+              type: integer
+              example: 2
+    AdminShowtime:
+      allOf:
+        - $ref: '#/components/schemas/Showtime'
+        - type: object
+          properties:
+            movieTitle:
+              type: string
+            durationMinutes:
+              type: integer
+            isPast:
+              type: boolean
+            seatsSold:
+              type: integer
+            reservationCount:
+              type: integer
+    Hall:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Hall 1 · IMAX
+        seatsTotal:
+          type: integer
+          example: 40
+        rowsCount:
+          type: integer
+          example: 4
+        seatsPerRow:
+          type: integer
+          example: 10
+    Seat:
+      type: object
+      required: [label, status]
+      properties:
+        label:
+          type: string
+          example: B4
+        status:
+          type: string
+          enum: [AVAILABLE, BOOKED, MINE]
+    SeatMap:
+      type: object
+      required: [showtimeId, movieId, rows, seatsPerRow, price, seats]
+      properties:
+        showtimeId:
+          type: string
+          format: uuid
+        movieId:
+          type: string
+          format: uuid
+        rows:
+          type: array
+          items:
+            type: string
+          example: [A, B, C, D]
+        seatsPerRow:
+          type: integer
+          example: 10
+        price:
+          type: number
+          example: 14.5
+        seats:
+          type: array
+          items:
+            $ref: '#/components/schemas/Seat'
+    ReservationInput:
+      type: object
+      required: [showtimeId, seats]
+      properties:
+        showtimeId:
+          type: string
+          format: uuid
+        seats:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: string
+          example: [B4, B5]
+    Reservation:
+      type: object
+      required:
+        - id
+        - showtimeId
+        - movieId
+        - movieTitle
+        - posterUrl
+        - posterColors
+        - date
+        - startTime
+        - hallName
+        - seats
+        - totalPrice
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        showtimeId:
+          type: string
+          format: uuid
+        movieId:
+          type: string
+          format: uuid
+        movieTitle:
+          type: string
+          example: 'Dune: Part Two'
+        posterUrl:
+          type: string
+          nullable: true
+        posterColors:
+          type: array
+          items:
+            type: string
+          example: []
+        date:
+          type: string
+          example: '2026-12-04'
+        startTime:
+          type: string
+          example: '15:30'
+        hallName:
+          type: string
+          example: Hall 1 · IMAX
+        seats:
+          type: array
+          items:
+            type: string
+          example: [B4, B5]
+        totalPrice:
+          type: number
+          example: 29
+        status:
+          type: string
+          enum: [CONFIRMED, CANCELLED, PAST]
+          description: PAST is derived for a confirmed booking whose showtime has started.
+        createdAt:
+          type: string
+          format: date-time
+    AdminReservation:
+      type: object
+      required: [id, user, movieTitle, date, startTime, hallName, seats, totalPrice, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user:
+          type: object
+          required: [id, name, email]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              example: Ada Lovelace
+            email:
+              type: string
+              example: ada@example.com
+        movieTitle:
+          type: string
+          example: 'Dune: Part Two'
+        date:
+          type: string
+          example: '2026-12-04'
+        startTime:
+          type: string
+          example: '15:30'
+        hallName:
+          type: string
+          example: Hall 1 · IMAX
+        seats:
+          type: array
+          items:
+            type: string
+          example: [B4, B5]
+        totalPrice:
+          type: number
+          example: 29
+        status:
+          type: string
+          enum: [CONFIRMED, CANCELLED, PAST]
+    TopMovie:
+      type: object
+      properties:
+        movieId:
+          type: string
+          format: uuid
+        title:
+          type: string
+          example: 'Dune: Part Two'
+        seatsSold:
+          type: integer
+          example: 96
+        revenue:
+          type: number
+          example: 1392
+    DayReport:
+      type: object
+      properties:
+        date:
+          type: string
+          example: '2026-12-01'
+        seatsSold:
+          type: integer
+          example: 12
+        revenue:
+          type: number
+          example: 174
+    Report:
+      type: object
+      required:
+        - from
+        - to
+        - reservationCount
+        - seatsSold
+        - revenue
+        - occupancyRate
+        - topMovies
+        - byDay
+      properties:
+        from:
+          type: string
+          example: '2026-12-01'
+        to:
+          type: string
+          example: '2026-12-31'
+        reservationCount:
+          type: integer
+          example: 128
+        seatsSold:
+          type: integer
+          example: 264
+        revenue:
+          type: number
+          example: 3812.5
+        occupancyRate:
+          type: number
+          description: Seats sold divided by the capacity of the showtimes in the window (0.58 = 58%).
+          example: 0.58
+        topMovies:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopMovie'
+        byDay:
+          type: array
+          items:
+            $ref: '#/components/schemas/DayReport'
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Liveness and database check
+      responses:
+        '200':
+          description: API and database are up.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        example: ok
+                      database:
+                        type: string
+                        example: up
+        '503':
+          description: Database is not reachable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: DB_UNAVAILABLE
+                message: The database is not reachable.
+  /api/auth/signup:
+    post:
+      tags: [Auth]
+      summary: Create a regular account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name:
+                  type: string
+                  example: Ada Lovelace
+                email:
+                  type: string
+                  format: email
+                  example: ada@example.com
+                password:
+                  type: string
+                  minLength: 8
+                  maxLength: 72
+                  example: correct-horse-9
+      responses:
+        '201':
+          description: Account created and signed in.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '409':
+          description: Email already registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: EMAIL_TAKEN
+                message: An account with this email already exists.
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in
+      description: Limited to a few attempts per IP and email in each window (429 RATE_LIMITED).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  example: admin@reelhouse.test
+                password:
+                  type: string
+                  example: Admin12345!
+      responses:
+        '200':
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          description: Bad email or password (same message for both).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: UNAUTHORIZED
+                message: Email or password is incorrect.
+        '403':
+          description: Account is banned or removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: ACCOUNT_BANNED
+                message: This account has been banned. Contact an admin.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Sign out
+      description: JWTs are stateless, so this only returns 204. The client drops its token.
+      responses:
+        '204':
+          description: Signed out.
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: The signed-in user
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current user.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Account is banned or removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: ACCOUNT_BANNED
+                message: This account has been banned. Contact an admin.
+  /api/dates:
+    get:
+      tags: [Catalogue]
+      summary: Dates that have showtimes
+      responses:
+        '200':
+          description: Ascending calendar dates.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: string
+                    example: ['2026-12-03', '2026-12-04']
+  /api/genres:
+    get:
+      tags: [Catalogue]
+      summary: All genres
+      responses:
+        '200':
+          description: Genre names.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: string
+                    example: [Action, Animation, Comedy, Drama, Horror, Romance, Sci-Fi, Thriller]
+  /api/movies:
+    get:
+      tags: [Catalogue]
+      summary: Movies that have showtimes on a date
+      parameters:
+        - name: date
+          in: query
+          schema:
+            type: string
+          description: Calendar date YYYY-MM-DD. Defaults to today.
+        - name: genre
+          in: query
+          schema:
+            type: string
+          description: Genre name. Omitted or "All" means every genre.
+      responses:
+        '200':
+          description: Movies with their showtimes for that date.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MovieWithShowtimes'
+        '400':
+          $ref: '#/components/responses/Validation'
+  /api/movies/{id}:
+    get:
+      tags: [Catalogue]
+      summary: One movie
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: The movie.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Movie'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/movies/{id}/showtimes:
+    get:
+      tags: [Catalogue]
+      summary: Showtimes for one movie on one date
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+        - name: date
+          in: query
+          schema:
+            type: string
+          description: Calendar date YYYY-MM-DD. When omitted, all upcoming showtimes.
+      responses:
+        '200':
+          description: Showtimes ascending by start time.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Showtime'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/showtimes/{id}:
+    get:
+      tags: [Seats]
+      summary: One showtime with movie facts
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Showtime detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ShowtimeDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/showtimes/{id}/seats:
+    get:
+      tags: [Seats]
+      summary: Seat map
+      description: With a valid token, seats booked by that user have status MINE.
+      security:
+        - {}
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Every seat in the hall with its status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SeatMap'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/reservations:
+    post:
+      tags: [Reservations]
+      summary: Reserve seats
+      description: |
+        Runs in one transaction that locks the showtime row, then inserts the
+        reservation and its seats. A partial unique index is the hard backstop
+        against double booking. Up to 8 seats per booking.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservationInput'
+      responses:
+        '201':
+          description: Seats reserved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Reservation'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Account is banned or removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: ACCOUNT_BANNED
+                message: This account has been banned. Contact an admin.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Seats were taken or the showtime has started.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    properties:
+                      takenSeats:
+                        type: array
+                        items:
+                          type: string
+              examples:
+                seatsTaken:
+                  summary: Someone else got the seat first
+                  value:
+                    error: SEATS_TAKEN
+                    message: Seat B5 was just taken. Pick another seat.
+                    takenSeats: [B5]
+                showtimePast:
+                  summary: The showtime has started
+                  value:
+                    error: SHOWTIME_PAST
+                    message: This showtime has already started.
+  /api/reservations/mine:
+    get:
+      tags: [Reservations]
+      summary: My reservations
+      description: Upcoming bookings first (soonest showtime first), then past and cancelled ones (most recent first).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The signed-in user's reservations.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Reservation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/reservations/{id}:
+    delete:
+      tags: [Reservations]
+      summary: Cancel my upcoming reservation
+      description: Frees the seats and keeps the record as CANCELLED. Repeating the call on a cancelled booking returns 204.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          description: Cancelled.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Not your reservation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: FORBIDDEN
+                message: You can only cancel your own reservations.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The showtime has already started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: SHOWTIME_PAST
+                message: This showtime has already started.
+  /api/admin/movies:
+    get:
+      tags: [Admin]
+      summary: Every movie with showtime counts
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: All movies, including ones without showtimes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminMovie'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      summary: Create a movie
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MovieInput'
+      responses:
+        '201':
+          description: Movie created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Movie'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/movies/{id}:
+    put:
+      tags: [Admin]
+      summary: Replace a movie
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MovieInput'
+      responses:
+        '200':
+          description: Movie updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Movie'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Admin]
+      summary: Soft-delete a movie
+      description: Returns 409 CONFLICT while upcoming showtimes exist.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The movie still has upcoming showtimes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: CONFLICT
+                message: This movie still has upcoming showtimes. Delete those showtimes first.
+  /api/admin/showtimes:
+    get:
+      tags: [Admin]
+      summary: Every showtime with sales counts
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: All showtimes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminShowtime'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      summary: Create a showtime
+      description: Showtimes in one hall must not overlap, including a 15 minute cleanup gap.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShowtimeInput'
+      responses:
+        '201':
+          description: Showtime created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ShowtimeDetail'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Hall overlap.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    properties:
+                      conflictShowtimeId:
+                        type: string
+                        format: uuid
+              example:
+                error: HALL_OVERLAP
+                message: Hall 1 · IMAX already has a showtime from 15:00 to 18:15 on that day. Pick another time or hall.
+                conflictShowtimeId: 4b1f8f0e-2a64-4cf1-9d12-2f7c0a1b2c3d
+  /api/admin/showtimes/{id}:
+    put:
+      tags: [Admin]
+      summary: Replace a showtime
+      description: A showtime with bookings can change its date, start time or price, but not its movie or hall.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShowtimeInput'
+      responses:
+        '200':
+          description: Showtime updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ShowtimeDetail'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Hall overlap, or bookings block the movie/hall change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      tags: [Admin]
+      summary: Soft-delete a showtime
+      description: Returns 409 CONFLICT when bookings exist, 409 SHOWTIME_PAST when the showtime already started.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Bookings exist or the showtime is in the past.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/admin/halls:
+    get:
+      tags: [Admin]
+      summary: Halls and their capacity
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: All halls.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Hall'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/reports:
+    get:
+      tags: [Admin]
+      summary: Sales report
+      description: |
+        Confirmed reservations whose showtime date is inside [from, to].
+        Cancelled bookings never count. Defaults to the last 30 days ending today.
+        `topMovies` holds up to 10 movies ordered by revenue.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+          example: '2026-12-01'
+        - name: to
+          in: query
+          schema:
+            type: string
+          example: '2026-12-31'
+        - name: movieId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: userId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Report'
+          example:
+            data:
+              from: '2026-12-01'
+              to: '2026-12-31'
+              reservationCount: 128
+              seatsSold: 264
+              revenue: 3812.5
+              occupancyRate: 0.58
+              topMovies:
+                - movieId: 4b1f8f0e-2a64-4cf1-9d12-2f7c0a1b2c3d
+                  title: 'Dune: Part Two'
+                  seatsSold: 96
+                  revenue: 1392
+              byDay:
+                - date: '2026-12-01'
+                  seatsSold: 12
+                  revenue: 174
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/reservations:
+    get:
+      tags: [Admin]
+      summary: Every reservation, newest first
+      description: Includes cancelled and past bookings. Filters can be combined.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: date
+          in: query
+          schema:
+            type: string
+          description: Showtime calendar date YYYY-MM-DD.
+        - name: movieId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: userId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Reservations.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminReservation'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/users:
+    get:
+      tags: [Admin - Users]
+      summary: List accounts
+      description: Main admin first, then admins, then regular users.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Case-insensitive part of a name or email.
+      responses:
+        '200':
+          description: Accounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/users/{id}/role:
+    patch:
+      tags: [Admin - Users]
+      summary: Promote or demote an account
+      description: |
+        `ADMIN` promotes a regular user (any admin can do this).
+        `USER` demotes an admin (main admin only).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [ADMIN, USER]
+      responses:
+        '200':
+          description: Updated account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/Validation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Policy refusal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notMainAdmin:
+                  value:
+                    error: FORBIDDEN
+                    message: Only the main admin can withdraw admin access.
+                mainAdmin:
+                  value:
+                    error: FORBIDDEN
+                    message: The main admin cannot be banned, removed or demoted.
+                self:
+                  value:
+                    error: FORBIDDEN
+                    message: You cannot do that to your own account.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Already an admin, not an admin, banned/removed, or removed account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyAdmin:
+                  value:
+                    error: CONFLICT
+                    message: That account is already an admin.
+                notAdmin:
+                  value:
+                    error: CONFLICT
+                    message: That account is not an admin.
+                banned:
+                  value:
+                    error: CONFLICT
+                    message: Unban that account before promoting it.
+                removed:
+                  value:
+                    error: CONFLICT
+                    message: That account has been removed.
+  /api/admin/users/{id}/ban:
+    post:
+      tags: [Admin - Users]
+      summary: Ban an account
+      description: Banned accounts cannot log in or book. Only the main admin can ban another admin.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Account banned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Policy refusal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                adminTarget:
+                  value:
+                    error: FORBIDDEN
+                    message: Only the main admin can ban another admin.
+                self:
+                  value:
+                    error: FORBIDDEN
+                    message: You cannot do that to your own account.
+                mainAdmin:
+                  value:
+                    error: FORBIDDEN
+                    message: The main admin cannot be banned, removed or demoted.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Already banned or removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyBanned:
+                  value:
+                    error: CONFLICT
+                    message: That account is already banned.
+                removed:
+                  value:
+                    error: CONFLICT
+                    message: That account has been removed.
+    delete:
+      tags: [Admin - Users]
+      summary: Unban an account
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Account unbanned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Policy refusal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: FORBIDDEN
+                message: Only the main admin can unban another admin.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Not banned, or the account was removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                notBanned:
+                  value:
+                    error: CONFLICT
+                    message: That account is not banned.
+                removed:
+                  value:
+                    error: CONFLICT
+                    message: That account has been removed.
+  /api/admin/users/{id}:
+    delete:
+      tags: [Admin - Users]
+      summary: Remove an account
+      description: |
+        Sets `removed` and `banned`, cancels the user's upcoming reservations
+        and frees their seats. Past reservations and the account row stay for
+        reports. Only the main admin can remove another admin.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '204':
+          description: Account removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Policy refusal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                adminTarget:
+                  value:
+                    error: FORBIDDEN
+                    message: Only the main admin can remove another admin.
+                self:
+                  value:
+                    error: FORBIDDEN
+                    message: You cannot do that to your own account.
+                mainAdmin:
+                  value:
+                    error: FORBIDDEN
+                    message: The main admin cannot be banned, removed or demoted.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Already removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: CONFLICT
+                message: That account has been removed.
