@@ -62,11 +62,14 @@ You need Node.js 20+ and a PostgreSQL server.
 3. Install, migrate, seed and start:
 
    ```bash
-   npm ci
+   npm install
    npm run migrate
    npm run seed
    npm run dev
    ```
+
+   The repository does not include `package-lock.json`, so `npm install`
+   resolves the versions from `package.json`.
 
    For a production-style start run `npm run build && npm start` instead of
    `npm run dev`.
